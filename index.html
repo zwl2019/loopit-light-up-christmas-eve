@@ -66,7 +66,7 @@
 
 <div class="toolbar" id="toolbar" style="display:none">
   <button class="tbtn" id="undoBtn">↩ Unplug</button>
-  <button class="tbtn" id="rewindBtn">⟲ Rewind</button>
+  <button class="tbtn" id="rewindBtn">⟲ Rewind 1</button>
   <button class="tbtn" id="soundBtn">♪ Sound On</button>
 </div>
 
@@ -121,7 +121,7 @@ function resize(){
   ctx.setTransform(DPR,0,0,DPR,0,0);
   const top=150,bottom=86;
   play={x:6,y:top,w:W-12,h:Math.max(240,H-top-bottom)};
-  buildGlowSprites();bgSprite=null;houseSprites={};treeSprites={};
+  buildGlowSprites();bgSprite=null;houseSprites={};treeSprites={};wireSpriteKey='';
 }
 window.addEventListener('resize',resize);
 
@@ -215,6 +215,7 @@ function updateHUD(){
   $('wireFill').id='wireFill';
   $('wirePct').textContent=Math.round(left*100)+'% left';
   $('undoBtn').disabled=connected===0||state!=='play';
+  $('rewindBtn').disabled=connected===0||state!=='play';
 }
 
 /* ---------- audio: music-box waltz, layered by lit houses ----------
@@ -351,24 +352,75 @@ function crossForgiven(a,b,c,d,forgive){
   if(!hit)return false;
   return Math.hypot((hit.x-forgive.x)*play.w,(hit.y-forgive.y)*play.h)<=forgive.r;
 }
+/* Proper crossing only: touching, grazing or sharing an endpoint is NOT a
+   tangle. Distances are measured in pixels; if any endpoint lies within
+   TOUCH_PX of the other segment's line, the segments merely touch (this is
+   what a straight drag away from a shared anchor looks like), so no fail. */
+const TOUCH_PX=0.6,ANCHOR_ZONE_PX=36,BEND_ZONE_PX=28;
+function pxDist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+function properCross(a,b,c,d){
+  const A=toPx(a),B=toPx(b),C=toPx(c),D=toPx(d);
+  // shared / near-shared endpoint: adjacent segments never count as crossing
+  if(pxDist(A,C)<2.5||pxDist(A,D)<2.5||pxDist(B,C)<2.5||pxDist(B,D)<2.5)return false;
+  const d1=orient(C,D,A),d2=orient(C,D,B),d3=orient(A,B,C),d4=orient(A,B,D);
+  if(!(((d1>0)!==(d2>0))&&((d3>0)!==(d4>0))))return false;
+  const lenCD=Math.max(1,pxDist(C,D)),lenAB=Math.max(1,pxDist(A,B));
+  // endpoint-to-line distances: a graze/touch within TOUCH_PX is not a cross
+  if(Math.abs(d1)/lenCD<TOUCH_PX||Math.abs(d2)/lenCD<TOUCH_PX||
+     Math.abs(d3)/lenAB<TOUCH_PX||Math.abs(d4)/lenAB<TOUCH_PX)return false;
+  // intersection must be interior to both segments, not at an endpoint
+  // (endpoint contact = touching a shared anchor, not tangling). Interior
+  // test, unlike a distance deadband, still catches shallow-angle crosses.
+  const rx=B.x-A.x,ry=B.y-A.y,sx=D.x-C.x,sy=D.y-C.y,den=rx*sy-ry*sx;
+  if(!den)return false;
+  const tt=((C.x-A.x)*sy-(C.y-A.y)*sx)/den,uu=((C.x-A.x)*ry-(C.y-A.y)*rx)/den;
+  if(tt<0.05||tt>0.95||uu<0.05||uu>0.95)return false;
+  return true;
+}
+function hitNear(a,b,c,d,centerPx,r){
+  const hit=segIntersectPoint(a,b,c,d);
+  if(!hit)return false;
+  return pxDist(toPx(hit),centerPx)<=r;
+}
 function trailCrosses(pts,forgive){
-  const start=pts[0];
+  const start=pts[0],startPx=toPx(start);
   for(let i=1;i<pts.length;i++){
-    const a=pts[i-1],b=pts[i];
-    if(distN(b,start)<0.045)continue;                 // ignore near own start node
-    for(const w of wires)for(let j=1;j<w.length;j++){
-      if(distN(w[j],start)<0.045||distN(w[j-1],start)<0.045)continue;
-      if(segsCross(a,b,w[j-1],w[j])&&!crossForgiven(a,b,w[j-1],w[j],forgive))return true;
+    const a=pts[i-1],b=pts[i],aPx=toPx(a);
+    if(pxDist(toPx(b),startPx)<ANCHOR_ZONE_PX)continue;   // leaving the shared anchor
+    // also test the two-step chord pts[i-2]->b: sampled segments are short,
+    // so a shallow-angle crossing can slip between endpoint tolerances on
+    // single segments; the chord makes the crossing interior and visible
+    const dragSegs=[[a,b]];
+    // chords only on a near-straight drag (no corner cutting); the 4-step
+    // chord makes shallow-angle crossings interior instead of near-touching
+    for(const back of [2,4]){
+      if(i<back)continue;
+      const v1x=(a.x-pts[i-back].x)*play.w,v1y=(a.y-pts[i-back].y)*play.h;
+      const v2x=(b.x-a.x)*play.w,v2y=(b.y-a.y)*play.h;
+      const cos=(v1x*v2x+v1y*v2y)/Math.max(1,Math.hypot(v1x,v1y)*Math.hypot(v2x,v2y));
+      if(cos>0.86)dragSegs.push([pts[i-back],b]);
     }
-    for(let j=1;j<i-2;j++)
-      if(segsCross(a,b,pts[j-1],pts[j])&&!crossForgiven(a,b,pts[j-1],pts[j],forgive))return true; // self-cross
+    for(const w of wires)for(let j=1;j<w.length;j++)for(const [sa,sb] of dragSegs){
+      if(!properCross(sa,sb,w[j-1],w[j]))continue;
+      if(hitNear(sa,sb,w[j-1],w[j],startPx,ANCHOR_ZONE_PX))continue; // shared-endpoint zone
+      if(crossForgiven(sa,sb,w[j-1],w[j],forgive))continue;
+      return true;
+    }
+    // self-cross: skip the last 3 segments (finger jitter at the bend) and
+    // any intersection right at the current bend point
+    for(let j=1;j<i-3;j++){
+      if(!properCross(a,b,pts[j-1],pts[j]))continue;
+      if(hitNear(a,b,pts[j-1],pts[j],aPx,BEND_ZONE_PX))continue;
+      if(crossForgiven(a,b,pts[j-1],pts[j],forgive))continue;
+      return true;
+    }
   }
   return false;
 }
 /* Snap/attach takes priority over the crossing check: reaching the target
    anchor's zone completes the connection (subject to budget, and to any
    real crossing outside the snap zone). The tree gets a larger zone. */
-function snapRadius(next){return next&&next.tree?72:58;}
+function snapRadius(next){return next&&next.tree?90:74;}
 function segDistPx(p,a,b){
   const vx=b.x-a.x,vy=b.y-a.y,len2=vx*vx+vy*vy;
   let t=len2?((p.x-a.x)*vx+(p.y-a.y)*vy)/len2:0;
@@ -416,6 +468,7 @@ function drawGlow(x,y,r,hex,alpha){
 
 /* pre-rendered sprites: static art drawn once, blitted per frame (60fps) */
 let bgSprite=null,houseSprites={},treeSprites={};
+let wireCanvas=null,wireCtx=null,wireSpriteKey='',wireSpriteAt=0;
 function renderSprite(w,h,fn){
   const c=document.createElement('canvas');
   c.width=Math.max(2,Math.round(w*DPR));c.height=Math.max(2,Math.round(h*DPR));
@@ -661,12 +714,48 @@ function draw(t){
     ctx.beginPath();ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);ctx.stroke();
     ctx.setLineDash([]);ctx.lineDashOffset=0;ctx.lineCap='butt';
   }
-  // locked wires (under houses' bulbs but over scene)
-  wires.forEach((w,i)=>{
-    const litAt=litAnim[i+1]||0,prog=Math.min(1,(t-litAt)/650);
-    drawWire(w,ns[i+1].color.hex,prog,t,false);
-  });
+  // locked wires: cached offscreen layer, re-rendered only when the wire
+  // set changes, during the 650ms bulb-chase, or at ~8fps for the twinkle
+  // (was: every wire + every bulb glow redrawn at 60fps)
+  if(wires.length){
+    const chase=wires.some((w,i)=>t-(litAnim[i+1]||0)<700);
+    const key=levelIdx+'|'+connected+'|'+wires.length+'|'+W+'x'+H;
+    if(!wireCanvas||key!==wireSpriteKey||chase||t-wireSpriteAt>120){
+      if(!wireCanvas||wireCanvas.width!==Math.round(W*DPR)||wireCanvas.height!==Math.round(H*DPR)){
+        wireCanvas=document.createElement('canvas');
+        wireCanvas.width=Math.round(W*DPR);wireCanvas.height=Math.round(H*DPR);
+        wireCtx=wireCanvas.getContext('2d');
+      }
+      wireCtx.setTransform(DPR,0,0,DPR,0,0);wireCtx.clearRect(0,0,W,H);
+      const mainCtx=ctx;ctx=wireCtx;
+      wires.forEach((w,i)=>{
+        const litAt=litAnim[i+1]||0,prog=Math.min(1,(t-litAt)/650);
+        drawWire(w,ns[i+1].color.hex,prog,t,false);
+      });
+      ctx=mainCtx;
+      wireSpriteKey=key;wireSpriteAt=t;
+    }
+    ctx.drawImage(wireCanvas,0,0,W,H);
+  }
   if(drag)drawWire(drag.pts,'#ffd166',1,t,true);
+  // snap magnet: when the free end nears the target bulb, show a pulsing
+  // ring + tether so the attach point is obvious before it locks on
+  if(drag&&state==='play'&&connected<nodeCount()){
+    const nxt=ns[connected+1],na=anchorPx(nxt),fe=toPx(drag.pts[drag.pts.length-1]);
+    const fd=Math.hypot(fe.x-na.x,fe.y-na.y),sr=snapRadius(nxt);
+    if(fd<sr*1.9){
+      const k=1-fd/(sr*1.9),pulse=0.7+0.3*Math.sin(t*0.012);
+      drawGlow(na.x,na.y,44+26*k,nxt.color.hex,0.35+0.45*k);
+      ctx.strokeStyle='rgba(255,255,255,'+(0.35+0.55*k)+')';ctx.lineWidth=2.5;
+      ctx.beginPath();ctx.arc(na.x,na.y,(17+7*k)*pulse+6*k,0,6.29);ctx.stroke();
+      ctx.strokeStyle='rgba(255,225,150,'+(0.25+0.6*k)+')';ctx.lineWidth=2;
+      ctx.setLineDash([4,6]);ctx.lineDashOffset=-t*0.03;
+      ctx.beginPath();ctx.moveTo(fe.x,fe.y);ctx.lineTo(na.x,na.y);ctx.stroke();
+      ctx.setLineDash([]);ctx.lineDashOffset=0;
+      ctx.fillStyle='rgba(255,240,200,'+(0.5+0.5*k)+')';
+      ctx.beginPath();ctx.arc(fe.x,fe.y,5+3*k,0,6.29);ctx.fill();
+    }
+  }
   // nodes
   ns.forEach((n,i)=>{
     const p=toPx(n),lit=i<=connected&&i>0||(i===0&&connected>=0&&state!=='start');
@@ -724,10 +813,10 @@ canvas.addEventListener('pointerdown',e=>{
   audio();
   const p=pointerPos(e),ns=nodes(),cur=ns[connected];
   const a=anchorPx(cur);
-  if(Math.hypot(p.x-a.x,p.y-a.y)>64){
+  if(Math.hypot(p.x-a.x,p.y-a.y)>88){
     // forgiving: starting anywhere near current house body also grabs the string
     const cp=toPx(cur);
-    if(Math.hypot(p.x-cp.x,p.y-cp.y)>houseSize()*1.5){nudgeHint();return;}
+    if(Math.hypot(p.x-cp.x,p.y-cp.y)>houseSize()*1.95){nudgeHint();return;}
   }
   activePointer=e.pointerId;
   canvas.setPointerCapture&&canvas.setPointerCapture(e.pointerId);
@@ -761,7 +850,7 @@ function endDrag(e){
   const p=e?pointerPos(e):null;
   if(p){
     const ns=nodes(),next=ns[connected+1],a=anchorPx(next),cp=toPx(next);
-    if(Math.hypot(p.x-a.x,p.y-a.y)<snapRadius(next)+14||Math.hypot(p.x-cp.x,p.y-cp.y)<houseSize()*1.25){
+    if(Math.hypot(p.x-a.x,p.y-a.y)<snapRadius(next)+32||Math.hypot(p.x-cp.x,p.y-cp.y)<houseSize()*1.65){
       // Same snap priority on release: attach unless a real crossing
       // happened outside the anchor's snap zone, or string ran out.
       drag.pts.push(toNorm(p.x,p.y));
@@ -869,11 +958,15 @@ $('failRewindBtn').addEventListener('click',()=>{sfxClick();
   $('failScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);musicStart();});
 $('againBtn').addEventListener('click',()=>{sfxClick();
   $('winScreen').classList.add('hidden');showGameUI(true);state='play';loadLevel(0);musicStart();});
-$('undoBtn').addEventListener('click',()=>{
-  if(state!=='play'||connected===0)return;sfxClick();
-  const w=wires.pop();wireUsed-=pathLen(w);connected--;retries++;
-  delete litAnim[connected+1];updateHUD();setHint();});
-$('rewindBtn').addEventListener('click',()=>{if(state!=='play')return;sfxClick();loadLevel(levelIdx,true);toast('String rewound. Fresh start!');});
+/* Unplug / Rewind 1: undo exactly one connection and give its string back */
+function rewindOne(){
+  if(state!=='play'||connected===0)return false;
+  const w=wires.pop();wireUsed=Math.max(0,wireUsed-pathLen(w));connected--;if(connected===0)wireUsed=0;retries++;
+  delete litAnim[connected+1];drag=null;activePointer=null;
+  updateHUD();setHint();return true;
+}
+$('undoBtn').addEventListener('click',()=>{if(rewindOne())sfxClick();});
+$('rewindBtn').addEventListener('click',()=>{if(rewindOne()){sfxClick();toast('Rewound one wire — string restored.');}});
 $('soundBtn').addEventListener('click',()=>{soundOn=!soundOn;
   $('soundBtn').textContent=soundOn?'♪ Sound On':'♪ Sound Off';
   if(master)master.gain.value=soundOn?0.9:0;
