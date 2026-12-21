@@ -188,7 +188,7 @@ function distN(a,b){const dx=(a.x-b.x)*play.w,dy=(a.y-b.y)*play.h;return Math.hy
 function pathLen(pts){let s=0;for(let i=1;i<pts.length;i++)s+=distN(pts[i-1],pts[i]);return s;}
 
 function loadLevel(idx,keepStars){
-  levelIdx=idx;connected=0;retries=0;wires=[];drag=null;litAnim={};particles=[];lastRewindAt=-1e9;
+  levelIdx=idx;connected=0;retries=0;wires=[];drag=null;litAnim={};particles=[];
   const ns=nodes();straightTotal=0;
   for(let i=1;i<ns.length;i++)straightTotal+=distN(ns[i-1],ns[i]);
   wireBudget=straightTotal*LEVELS[idx].factor;wireUsed=0;
@@ -216,8 +216,9 @@ function updateHUD(){
   $('wireFill').className=left<0.22?'low':'';
   $('wireFill').id='wireFill';
   $('wirePct').textContent=Math.round(left*100)+'% left';
-  $('undoBtn').disabled=connected===0||state!=='play';
-  $('rewindBtn').disabled=connected===0||state!=='play';
+  const rewindLocked=performance.now()<(+document.documentElement.dataset.rewindLockUntil||0);
+  $('undoBtn').disabled=connected===0||state!=='play'||rewindLocked;
+  $('rewindBtn').disabled=connected===0||state!=='play'||rewindLocked;
 }
 
 /* ---------- audio: music-box waltz, layered by lit houses ----------
@@ -884,7 +885,7 @@ function completeConnection(){
   drag.pts[drag.pts.length-1]=toNorm(a.x,a.y);
   drag.len=pathLen(drag.pts);
   wires.push(drag.pts);wireUsed+=drag.len;drag=null;activePointer=null;
-  connected++;litAnim[connected]=nowMs;lastRewindAt=-1e9;   // new wire = fresh rewind intent
+  connected++;litAnim[connected]=nowMs;
   sfxConnect(connected-1);
   burst(a.x,a.y,next.color.hex,26,120,70);
   burst(a.x,a.y,'#ffd166',12,80,50);
@@ -964,23 +965,50 @@ $('failRewindBtn').addEventListener('click',()=>{if(state!=='fail')return;sfxCli
 $('againBtn').addEventListener('click',()=>{if(state!=='win')return;sfxClick();
   $('winScreen').classList.add('hidden');showGameUI(true);state='play';loadLevel(0);musicStart();});
 /* Unplug / Rewind 1: undo exactly ONE connection and give its string back.
-   Both buttons share this path, so one shared lock covers both: any burst
-   of clicks within REWIND_LOCK_MS (double-tap, synthetic click duplication
-   in an embedded preview, automation re-dispatch) rewinds a single step.
-   A deliberate second rewind works once the lock window passes; connecting
-   a new wire or loading a level also clears the lock. */
-const REWIND_LOCK_MS=800;
+   Structural guarantee that one physical press rewinds at most one step,
+   even in embedded previews where automation may re-dispatch clicks with
+   >800ms gaps (the old time-only lock let a re-dispatched click 900ms
+   later rewind a second step and clear the level):
+   1) Execution requires a complete press cycle: pointerdown arms the
+      button, pointerup on the same button executes once. Bare 'click'
+      events (synthetic/re-dispatched, detail>0) are ignored entirely;
+      keyboard activation (detail===0) is the only click path allowed.
+   2) A 1000ms lock stored on the DOM (shared even if this script were
+      somehow evaluated twice) blocks any second execution, and both
+      buttons stay disabled for the lock window.
+   3) The arming pointerId is consumed on execution, so a duplicated
+      pointerup/click pair from the same press cannot re-fire.
+   A deliberate second press >1s later rewinds one more step. */
+const REWIND_LOCK_MS=1000;
 function rewindOne(){
   if(state!=='play'||connected===0)return false;
-  const t=performance.now();
-  if(t-lastRewindAt<REWIND_LOCK_MS)return false;
+  const root=document.documentElement,t=performance.now();
+  if(t<(+root.dataset.rewindLockUntil||0))return false;
+  root.dataset.rewindLockUntil=String(t+REWIND_LOCK_MS);
   lastRewindAt=t;
   const w=wires.pop();wireUsed=Math.max(0,wireUsed-pathLen(w));connected--;if(connected===0)wireUsed=0;retries++;
   delete litAnim[connected+1];drag=null;activePointer=null;
-  updateHUD();setHint();return true;
+  updateHUD();setHint();
+  setTimeout(updateHUD,REWIND_LOCK_MS+30);   // re-enable buttons after lock
+  return true;
 }
-$('undoBtn').addEventListener('click',()=>{if(rewindOne())sfxClick();});
-$('rewindBtn').addEventListener('click',()=>{if(rewindOne()){sfxClick();toast('Rewound one wire — string restored.');}});
+function bindRewindButton(id,onDone){
+  const btn=$(id);let armedPointer=null,armedAt=0;
+  btn.addEventListener('pointerdown',e=>{armedPointer=e.pointerId;armedAt=e.timeStamp;});
+  btn.addEventListener('pointerup',e=>{
+    if(armedPointer===null||e.pointerId!==armedPointer)return;
+    armedPointer=null;
+    if(e.timeStamp-armedAt>2000)return;      // stale arm, not one press
+    if(rewindOne())onDone();
+  });
+  btn.addEventListener('pointercancel',()=>{armedPointer=null;});
+  btn.addEventListener('click',e=>{
+    if(e.detail>0)return;                    // pointer click: handled above
+    if(rewindOne())onDone();                 // keyboard Enter/Space only
+  });
+}
+bindRewindButton('undoBtn',()=>sfxClick());
+bindRewindButton('rewindBtn',()=>{sfxClick();toast('Rewound one wire — string restored.');});
 $('soundBtn').addEventListener('click',()=>{
   const t=performance.now();if(t-lastSoundAt<REWIND_LOCK_MS)return;lastSoundAt=t;
   soundOn=!soundOn;
