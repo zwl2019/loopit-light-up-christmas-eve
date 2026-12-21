@@ -38,8 +38,10 @@
   .bigbtn:active{transform:scale(.96)}
   .ghostbtn{margin-top:12px;border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.08);color:#fff;font-size:15px;font-weight:800;padding:12px 32px;border-radius:999px;cursor:pointer}
   .ghostbtn:active{transform:scale(.96)}
-  .stars{font-size:52px;letter-spacing:8px;margin-top:12px;color:#3d4a7a}
-  .stars .on{color:#ffd166;text-shadow:0 0 18px rgba(255,209,102,.85)}
+  .stars{font-size:52px;letter-spacing:8px;margin-top:12px;color:#a8bce8;text-shadow:0 2px 10px rgba(0,0,20,.95),0 0 2px rgba(255,255,255,.35)}
+  .stars .on{color:#ffd166;text-shadow:0 0 18px rgba(255,209,102,.9),0 2px 8px rgba(0,0,20,.8)}
+  .stars .of{font-size:26px;letter-spacing:1px;color:#eaf1ff;text-shadow:0 2px 8px rgba(0,0,20,.9)}
+  #bestLine{margin-top:16px;font-size:14px;font-weight:800;letter-spacing:.6px;color:#ffd166;text-shadow:0 2px 8px rgba(0,0,20,.9)}
   .stat{margin-top:10px;font-size:14px;color:#dbe7ff;font-weight:700;line-height:1.7}
   #toast{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%) scale(.9);background:rgba(140,18,38,.92);color:#fff;font-weight:900;font-size:17px;padding:13px 22px;border-radius:16px;z-index:9;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;text-align:center;max-width:84vw}
   #toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
@@ -77,6 +79,7 @@
     <div>🧵 &nbsp;Wires must never cross</div>
     <div>🔌 &nbsp;Your string is only so long — plan the route</div>
   </div>
+  <div id="bestLine" style="display:none"></div>
   <button class="bigbtn" id="startBtn">▶ &nbsp;START</button>
 </div>
 
@@ -156,6 +159,22 @@ let soundOn=true,shake=0,flashRed=0,nowMs=0;
 let lowEnd=false,frameEMA=16,slowFrames=0;
 const $=id=>document.getElementById(id);
 
+/* ---------- personal best (max stars, local only) ---------- */
+const BEST_KEY='lightUpChristmasEveBestStars';
+let bestStars=0,newBest=false;
+try{bestStars=Math.max(0,Math.min(24,parseInt(localStorage.getItem(BEST_KEY),10)||0));}catch(e){bestStars=0;}
+function updateBestUI(){
+  const el=$('bestLine');if(!el)return;
+  if(bestStars>0){el.textContent='★ Personal best: '+bestStars+' / 24';el.style.display='block';}
+  else el.style.display='none';
+}
+function saveBest(){
+  if(totalStars<=bestStars)return false;
+  bestStars=totalStars;newBest=true;
+  try{localStorage.setItem(BEST_KEY,String(bestStars));}catch(e){}
+  updateBestUI();return true;
+}
+
 function nodes(){const L=LEVELS[levelIdx];const n=[{x:L.plug[0],y:L.plug[1],plug:true}];
   L.houses.forEach((h,i)=>n.push({x:h[0],y:h[1],house:i,color:COLORS[i%COLORS.length]}));
   if(L.tree)n.push({x:L.tree[0],y:L.tree[1],tree:true,color:COLORS[L.houses.length%COLORS.length]});
@@ -171,14 +190,15 @@ function loadLevel(idx,keepStars){
   const ns=nodes();straightTotal=0;
   for(let i=1;i<ns.length;i++)straightTotal+=distN(ns[i-1],ns[i]);
   wireBudget=straightTotal*LEVELS[idx].factor;wireUsed=0;
-  if(!keepStars&&idx===0){totalStars=0;levelStars=[];}
+  if(!keepStars&&idx===0){totalStars=0;levelStars=[];newBest=false;}
   updateHUD();setHint();
 }
 function setHint(){
   const ns=nodes(),next=ns[connected+1];
   if(!next){$('hint').textContent='';return;}
   const what=next.tree?'the Grand Tree':'the '+next.color.name+' house';
-  $('hint').innerHTML='Drag the string to <b style="color:'+next.color.hex+'">'+what+'</b>';
+  $('hint').innerHTML='Drag the string to <b style="color:'+next.color.hex+'">'+what+'</b>'+
+    (levelIdx===6?'<br><span style="font-size:12px;opacity:.85">Follow the faint golden corridor.</span>':'');
 }
 function updateHUD(){
   $('levelPill').innerHTML='LEVEL '+(levelIdx+1)+' <small>/ 8 · '+LEVELS[levelIdx].name+'</small>';
@@ -227,18 +247,53 @@ function segsCross(p1,p2,p3,p4){
   const d1=orient(p3,p4,p1),d2=orient(p3,p4,p2),d3=orient(p1,p2,p3),d4=orient(p1,p2,p4);
   return((d1>0)!==(d2>0))&&((d3>0)!==(d4>0));
 }
-function trailCrosses(pts){
+function segIntersectPoint(p1,p2,p3,p4){
+  const d=(p2.x-p1.x)*(p4.y-p3.y)-(p2.y-p1.y)*(p4.x-p3.x);
+  if(!d)return null;
+  const t=((p3.x-p1.x)*(p4.y-p3.y)-(p3.y-p1.y)*(p4.x-p3.x))/d;
+  return{x:p1.x+t*(p2.x-p1.x),y:p1.y+t*(p2.y-p1.y)};
+}
+/* A crossing whose intersection lies inside the target anchor's snap zone is
+   forgiven: e.g. level 8's final leg to the Grand Tree crosses an earlier
+   wire only ~9px from the tree star, so a straight drag must attach, not
+   tangle. Crossings anywhere outside that zone still fail as before. */
+function crossForgiven(a,b,c,d,forgive){
+  if(!forgive)return false;
+  const hit=segIntersectPoint(a,b,c,d);
+  if(!hit)return false;
+  return Math.hypot((hit.x-forgive.x)*play.w,(hit.y-forgive.y)*play.h)<=forgive.r;
+}
+function trailCrosses(pts,forgive){
   const start=pts[0];
   for(let i=1;i<pts.length;i++){
     const a=pts[i-1],b=pts[i];
     if(distN(b,start)<0.045)continue;                 // ignore near own start node
     for(const w of wires)for(let j=1;j<w.length;j++){
       if(distN(w[j],start)<0.045||distN(w[j-1],start)<0.045)continue;
-      if(segsCross(a,b,w[j-1],w[j]))return true;
+      if(segsCross(a,b,w[j-1],w[j])&&!crossForgiven(a,b,w[j-1],w[j],forgive))return true;
     }
-    for(let j=1;j<i-2;j++)if(segsCross(a,b,pts[j-1],pts[j]))return true; // self-cross
+    for(let j=1;j<i-2;j++)
+      if(segsCross(a,b,pts[j-1],pts[j])&&!crossForgiven(a,b,pts[j-1],pts[j],forgive))return true; // self-cross
   }
   return false;
+}
+/* Snap/attach takes priority over the crossing check: reaching the target
+   anchor's zone completes the connection (subject to budget, and to any
+   real crossing outside the snap zone). The tree gets a larger zone. */
+function snapRadius(next){return next&&next.tree?72:58;}
+function segDistPx(p,a,b){
+  const vx=b.x-a.x,vy=b.y-a.y,len2=vx*vx+vy*vy;
+  let t=len2?((p.x-a.x)*vx+(p.y-a.y)*vy)/len2:0;
+  t=Math.max(0,Math.min(1,t));
+  return Math.hypot(p.x-(a.x+t*vx),p.y-(a.y+t*vy));
+}
+function attemptComplete(){
+  const ns=nodes(),next=ns[connected+1],a=anchorPx(next),anchorN=toNorm(a.x,a.y);
+  drag.pts[drag.pts.length-1]=anchorN;
+  drag.len=pathLen(drag.pts);
+  if(wireUsed+drag.len>wireBudget){failWire('string');return false;}
+  if(trailCrosses(drag.pts,{x:anchorN.x,y:anchorN.y,r:snapRadius(next)})){failWire('cross');return false;}
+  completeConnection();return true;
 }
 
 /* ---------- particles (capped, degradable) ---------- */
@@ -501,6 +556,19 @@ function draw(t){
   // decorative mini trees at street corners
   blitTree(W*0.035,H*0.86,state==='win'||connected>2,false,t,false);
   blitTree(W*0.965,H*0.84,state==='win'||connected>4,false,t,false);
+  // Level 7 only: subtle golden corridor for the current leg, so the
+  // Old Town Loop route reads without revealing the whole solution.
+  if(levelIdx===6&&state==='play'&&connected<nodeCount()){
+    const from=anchorPx(ns[connected]),to=anchorPx(ns[connected+1]);
+    const pulse=0.75+0.25*Math.sin(t*0.004);
+    ctx.lineCap='round';
+    ctx.strokeStyle='rgba(255,209,102,'+(0.14*pulse)+')';ctx.lineWidth=22;
+    ctx.beginPath();ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);ctx.stroke();
+    ctx.strokeStyle='rgba(255,225,150,'+(0.40*pulse)+')';ctx.lineWidth=2.5;
+    ctx.setLineDash([3,11]);ctx.lineDashOffset=-t*0.02;
+    ctx.beginPath();ctx.moveTo(from.x,from.y);ctx.lineTo(to.x,to.y);ctx.stroke();
+    ctx.setLineDash([]);ctx.lineDashOffset=0;ctx.lineCap='butt';
+  }
   // locked wires (under houses' bulbs but over scene)
   wires.forEach((w,i)=>{
     const litAt=litAnim[i+1]||0,prog=Math.min(1,(t-litAt)/650);
@@ -584,12 +652,15 @@ canvas.addEventListener('pointermove',e=>{
   if(distN(last,n)*play.w<9)return;
   drag.pts.push(n);
   drag.len=pathLen(drag.pts);
+  // Snap first: if this move reaches (or sweeps past) the next anchor's
+  // snap zone, attach before any crossing check can call it tangled.
+  // Segment distance catches fast drags that jump over the anchor.
+  const ns=nodes(),next=ns[connected+1],a=anchorPx(next);
+  const prevPx=toPx(drag.pts[drag.pts.length-2]);
+  if(segDistPx(a,prevPx,p)<=snapRadius(next)){attemptComplete();return;}
   // live budget check
   if(wireUsed+drag.len>wireBudget){failWire('string');return;}
   if(trailCrosses(drag.pts)){failWire('cross');return;}
-  // reached next house?
-  const ns=nodes(),next=ns[connected+1],a=anchorPx(next);
-  if(Math.hypot(p.x-a.x,p.y-a.y)<46)completeConnection();
   updateWireMeterLive();
   e.preventDefault();
 });
@@ -598,11 +669,11 @@ function endDrag(e){
   const p=e?pointerPos(e):null;
   if(p){
     const ns=nodes(),next=ns[connected+1],a=anchorPx(next),cp=toPx(next);
-    if(Math.hypot(p.x-a.x,p.y-a.y)<58||Math.hypot(p.x-cp.x,p.y-cp.y)<houseSize()*1.25){
-      drag.pts.push(toNorm(a.x,a.y));drag.len=pathLen(drag.pts);
-      if(wireUsed+drag.len>wireBudget){failWire('string');}
-      else if(trailCrosses(drag.pts)){failWire('cross');}
-      else completeConnection();
+    if(Math.hypot(p.x-a.x,p.y-a.y)<snapRadius(next)+14||Math.hypot(p.x-cp.x,p.y-cp.y)<houseSize()*1.25){
+      // Same snap priority on release: attach unless a real crossing
+      // happened outside the anchor's snap zone, or string ran out.
+      drag.pts.push(toNorm(p.x,p.y));
+      attemptComplete();
       activePointer=null;return;
     }
   }
@@ -658,6 +729,7 @@ function levelComplete(){
   const prev=levelStars[levelIdx]||0;
   levelStars[levelIdx]=Math.max(prev,stars);
   totalStars=levelStars.reduce((a,b)=>a+(b||0),0);
+  saveBest();
   updateHUD();sfxJingle();
   const ns=nodes();
   ns.forEach((n,i)=>{if(i>0){const a=anchorPx(n);setTimeout(()=>burst(a.x,a.y,n.color.hex,18,110,80),i*110);}});
@@ -667,14 +739,17 @@ function levelComplete(){
   $('levelTitle').textContent='Street Lit! 🎄';
   $('levelStars').innerHTML=[1,2,3].map(i=>'<span class="'+(i<=stars?'on':'')+'">★</span>').join('');
   $('levelStat').innerHTML='String used: '+Math.round(wireUsed/wireBudget*100)+'% of your roll<br>'+
-    (stars===3?'A perfect route. Santa approves!':stars===2?'Lovely glow! A shorter route earns 3 stars.':'Lit at last! Try straighter routes for more stars.');
+    (stars===3?'A perfect route. Santa approves!':stars===2?'Lovely glow! A shorter route earns 3 stars.':'Lit at last! Try straighter routes for more stars.')+
+    '<br>★ Personal best: '+bestStars+' / 24';
   setTimeout(()=>$('levelScreen').classList.remove('hidden'),650);
 }
 function gameWin(){
   state='win';sfxJingle();setTimeout(sfxJingle,900);
-  $('winStars').innerHTML='★ '+totalStars+' <span style="font-size:26px;color:#dbe7ff">/ 24</span>';
+  saveBest();updateBestUI();
+  $('winStars').innerHTML='<span class="on">★ '+totalStars+'</span> <span class="of">/ 24</span>';
   $('winStat').innerHTML='Every house, every window, one great tree —<br>all glowing before midnight.<br>'+
-    (totalStars>=21?'Master of Lights! 🏆':totalStars>=15?'A street to be proud of!':'Merry Christmas, light-bringer!');
+    (totalStars>=21?'Master of Lights! 🏆':totalStars>=15?'A street to be proud of!':'Merry Christmas, light-bringer!')+
+    '<br>★ Personal best: '+bestStars+' / 24'+(newBest?' — new record! 🎉':'');
   $('winScreen').classList.remove('hidden');
   $('toolbar').style.display='none';$('hint').style.display='none';
   for(let i=0;i<4;i++)setTimeout(launchFirework,i*260);
@@ -707,7 +782,7 @@ $('rewindBtn').addEventListener('click',()=>{if(state!=='play')return;sfxClick()
 $('soundBtn').addEventListener('click',()=>{soundOn=!soundOn;
   $('soundBtn').textContent=soundOn?'♪ Sound On':'♪ Sound Off';if(soundOn)sfxClick();});
 
-resize();initSnow();loadLevel(0);
+resize();initSnow();loadLevel(0);updateBestUI();
 requestAnimationFrame(loop);
 </script>
 </body>
