@@ -22,12 +22,13 @@
   #wireFill{height:100%;width:100%;border-radius:99px;background:linear-gradient(90deg,#ffd166,#ff9f43);transition:width .12s linear}
   #wireFill.low{background:linear-gradient(90deg,#ff5d5d,#ff2e63)}
   #hint{position:absolute;left:0;right:0;top:118px;text-align:center;color:#eaf1ff;font-size:14px;font-weight:700;text-shadow:0 2px 8px rgba(0,0,20,.8);pointer-events:none;z-index:5;padding:0 20px}
-  .toolbar{position:absolute;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:10px;z-index:6}
-  .tbtn{pointer-events:auto;border:1px solid rgba(255,255,255,.35);background:rgba(12,22,58,.78);color:#fff;border-radius:999px;padding:11px 18px;font-size:14px;font-weight:800;cursor:pointer;min-width:92px}
+  .toolbar{position:absolute;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;justify-content:center;gap:10px;padding:0 8px;z-index:6}
+  .tbtn{pointer-events:auto;border:1px solid rgba(255,255,255,.35);background:rgba(12,22,58,.78);color:#fff;border-radius:999px;padding:11px 18px;font-size:14px;font-weight:800;cursor:pointer;min-width:92px;flex:0 1 auto;white-space:nowrap;touch-action:manipulation}
+  @media (max-width:380px){.toolbar{gap:6px}.tbtn{padding:10px 10px;font-size:13px;min-width:0}}
   .tbtn:active{transform:scale(.96)}
   .tbtn:disabled{opacity:.38}
   .overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;z-index:10;background:radial-gradient(ellipse at 50% 38%,rgba(20,34,84,.38),rgba(5,9,30,.78) 78%);color:#fff}
-  .overlay.hidden{display:none}
+  .overlay.hidden{display:none!important}
   .kicker{text-shadow:0 2px 10px rgba(0,0,20,.9);font-size:12px;letter-spacing:4px;font-weight:800;color:#ffd166;margin-bottom:10px}
   h1{font-size:clamp(30px,9vw,46px);line-height:1.08;font-weight:900;letter-spacing:1px;text-shadow:0 4px 24px rgba(0,0,30,.7)}
   h1 .gold{color:#ffd166}
@@ -156,6 +157,7 @@ let drag=null;               // {pts:[norm...],len}
 let litAnim={};              // houseIdx -> timestamp lit (bulb chase)
 let particles=[],fireworks=[],snow=[];
 let soundOn=true,shake=0,flashRed=0,nowMs=0;
+let lastRewindAt=-1e9,lastSoundAt=-1e9;   // anti double-fire locks (see rewindOne)
 let lowEnd=false,frameEMA=16,slowFrames=0;
 const $=id=>document.getElementById(id);
 
@@ -186,7 +188,7 @@ function distN(a,b){const dx=(a.x-b.x)*play.w,dy=(a.y-b.y)*play.h;return Math.hy
 function pathLen(pts){let s=0;for(let i=1;i<pts.length;i++)s+=distN(pts[i-1],pts[i]);return s;}
 
 function loadLevel(idx,keepStars){
-  levelIdx=idx;connected=0;retries=0;wires=[];drag=null;litAnim={};particles=[];
+  levelIdx=idx;connected=0;retries=0;wires=[];drag=null;litAnim={};particles=[];lastRewindAt=-1e9;
   const ns=nodes();straightTotal=0;
   for(let i=1;i<ns.length;i++)straightTotal+=distN(ns[i-1],ns[i]);
   wireBudget=straightTotal*LEVELS[idx].factor;wireUsed=0;
@@ -882,7 +884,7 @@ function completeConnection(){
   drag.pts[drag.pts.length-1]=toNorm(a.x,a.y);
   drag.len=pathLen(drag.pts);
   wires.push(drag.pts);wireUsed+=drag.len;drag=null;activePointer=null;
-  connected++;litAnim[connected]=nowMs;
+  connected++;litAnim[connected]=nowMs;lastRewindAt=-1e9;   // new wire = fresh rewind intent
   sfxConnect(connected-1);
   burst(a.x,a.y,next.color.hex,26,120,70);
   burst(a.x,a.y,'#ffd166',12,80,50);
@@ -945,29 +947,43 @@ function showGameUI(on){
   $('hint').style.display=on?'block':'none';
   $('toolbar').style.display=on?'flex':'none';
 }
-$('startBtn').addEventListener('click',()=>{audio();sfxClick();
+/* Every overlay button is state-guarded: a duplicated/synthetic click, or a
+   mis-hit on a hidden overlay button (e.g. "Rewind Whole Level" while
+   playing), can never fire outside its own screen. */
+$('startBtn').addEventListener('click',()=>{if(state!=='start')return;audio();sfxClick();
   $('startScreen').classList.add('hidden');showGameUI(true);
   state='play';loadLevel(0);musicStart();});
-$('nextBtn').addEventListener('click',()=>{sfxClick();
+$('nextBtn').addEventListener('click',()=>{if(state!=='levelDone')return;sfxClick();
   $('levelScreen').classList.add('hidden');state='play';loadLevel(levelIdx+1,true);musicStart();});
-$('replayBtn').addEventListener('click',()=>{sfxClick();
+$('replayBtn').addEventListener('click',()=>{if(state!=='levelDone')return;sfxClick();
   $('levelScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);musicStart();});
-$('retryWireBtn').addEventListener('click',()=>{sfxClick();
+$('retryWireBtn').addEventListener('click',()=>{if(state!=='fail')return;sfxClick();
   $('failScreen').classList.add('hidden');state='play';updateHUD();setHint();musicStart();});
-$('failRewindBtn').addEventListener('click',()=>{sfxClick();
+$('failRewindBtn').addEventListener('click',()=>{if(state!=='fail')return;sfxClick();
   $('failScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);musicStart();});
-$('againBtn').addEventListener('click',()=>{sfxClick();
+$('againBtn').addEventListener('click',()=>{if(state!=='win')return;sfxClick();
   $('winScreen').classList.add('hidden');showGameUI(true);state='play';loadLevel(0);musicStart();});
-/* Unplug / Rewind 1: undo exactly one connection and give its string back */
+/* Unplug / Rewind 1: undo exactly ONE connection and give its string back.
+   Both buttons share this path, so one shared lock covers both: any burst
+   of clicks within REWIND_LOCK_MS (double-tap, synthetic click duplication
+   in an embedded preview, automation re-dispatch) rewinds a single step.
+   A deliberate second rewind works once the lock window passes; connecting
+   a new wire or loading a level also clears the lock. */
+const REWIND_LOCK_MS=800;
 function rewindOne(){
   if(state!=='play'||connected===0)return false;
+  const t=performance.now();
+  if(t-lastRewindAt<REWIND_LOCK_MS)return false;
+  lastRewindAt=t;
   const w=wires.pop();wireUsed=Math.max(0,wireUsed-pathLen(w));connected--;if(connected===0)wireUsed=0;retries++;
   delete litAnim[connected+1];drag=null;activePointer=null;
   updateHUD();setHint();return true;
 }
 $('undoBtn').addEventListener('click',()=>{if(rewindOne())sfxClick();});
 $('rewindBtn').addEventListener('click',()=>{if(rewindOne()){sfxClick();toast('Rewound one wire — string restored.');}});
-$('soundBtn').addEventListener('click',()=>{soundOn=!soundOn;
+$('soundBtn').addEventListener('click',()=>{
+  const t=performance.now();if(t-lastSoundAt<REWIND_LOCK_MS)return;lastSoundAt=t;
+  soundOn=!soundOn;
   $('soundBtn').textContent=soundOn?'♪ Sound On':'♪ Sound Off';
   if(master)master.gain.value=soundOn?0.9:0;
   if(soundOn){audio();sfxClick();if(state==='play'||state==='levelDone')musicStart();}else musicStop();});
