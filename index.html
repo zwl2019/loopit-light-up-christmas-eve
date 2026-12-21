@@ -38,11 +38,11 @@
   .bigbtn:active{transform:scale(.96)}
   .ghostbtn{margin-top:12px;border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.08);color:#fff;font-size:15px;font-weight:800;padding:12px 32px;border-radius:999px;cursor:pointer}
   .ghostbtn:active{transform:scale(.96)}
-  .stars{font-size:52px;letter-spacing:8px;margin-top:12px;color:#a8bce8;text-shadow:0 2px 10px rgba(0,0,20,.95),0 0 2px rgba(255,255,255,.35)}
+  .stars{font-size:52px;letter-spacing:8px;margin-top:12px;background:rgba(5,9,30,.58);padding:6px 22px 10px;border-radius:20px;color:#a8bce8;text-shadow:0 2px 10px rgba(0,0,20,.95),0 0 2px rgba(255,255,255,.35)}
   .stars .on{color:#ffd166;text-shadow:0 0 18px rgba(255,209,102,.9),0 2px 8px rgba(0,0,20,.8)}
   .stars .of{font-size:26px;letter-spacing:1px;color:#eaf1ff;text-shadow:0 2px 8px rgba(0,0,20,.9)}
   #bestLine{margin-top:16px;font-size:14px;font-weight:800;letter-spacing:.6px;color:#ffd166;text-shadow:0 2px 8px rgba(0,0,20,.9)}
-  .stat{margin-top:10px;font-size:14px;color:#dbe7ff;font-weight:700;line-height:1.7}
+  .stat{margin-top:10px;font-size:14px;color:#eef4ff;font-weight:700;line-height:1.7;background:rgba(5,9,30,.62);padding:10px 20px;border-radius:16px;max-width:92vw;text-shadow:0 1px 4px rgba(0,0,20,.8)}
   #toast{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%) scale(.9);background:rgba(140,18,38,.92);color:#fff;font-weight:900;font-size:17px;padding:13px 22px;border-radius:16px;z-index:9;opacity:0;pointer-events:none;transition:opacity .18s,transform .18s;text-align:center;max-width:84vw}
   #toast.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
 </style>
@@ -217,29 +217,117 @@ function updateHUD(){
   $('undoBtn').disabled=connected===0||state!=='play';
 }
 
-/* ---------- audio: lightweight bell synthesis ---------- */
-let AC=null;
-function audio(){if(!AC){try{AC=new(window.AudioContext||window.webkitAudioContext)();}catch(e){}}if(AC&&AC.state==='suspended')AC.resume();return AC;}
-function bell(freq,delay,vol,dur){
-  if(!soundOn)return;const ac=audio();if(!ac)return;
-  const t=ac.currentTime+(delay||0);
-  const g=ac.createGain();g.gain.setValueAtTime(0,t);
-  g.gain.linearRampToValueAtTime(vol||0.16,t+0.008);
-  g.gain.exponentialRampToValueAtTime(0.0001,t+(dur||1.1));
-  g.connect(ac.destination);
-  [[1,1],[2.76,0.45],[5.4,0.16],[8.9,0.05]].forEach(([m,a])=>{
-    const o=ac.createOscillator();o.type='sine';o.frequency.value=freq*m;
-    const og=ac.createGain();og.gain.value=a;o.connect(og);og.connect(g);
-    o.start(t);o.stop(t+(dur||1.1)+0.05);
+/* ---------- audio: music-box waltz, layered by lit houses ----------
+   Original 3/4 melody (no borrowed tune). Each house lit adds a layer:
+   music box + waltz bass -> sleigh bells -> string pad -> xylophone
+   arpeggio -> bell counter-line -> sparkle. Master compressor keeps
+   the stack from clipping; the sound toggle mutes the master bus. */
+let AC=null,master=null;
+function audio(){
+  if(!AC){try{
+    AC=new(window.AudioContext||window.webkitAudioContext)();
+    const comp=AC.createDynamicsCompressor();
+    comp.threshold.value=-18;comp.ratio.value=6;comp.connect(AC.destination);
+    master=AC.createGain();master.gain.value=soundOn?0.9:0;master.connect(comp);
+  }catch(e){}}
+  if(AC&&AC.state==='suspended')AC.resume();
+  return AC;
+}
+const mf=m=>440*Math.pow(2,(m-69)/12);
+function voice(freq,t,vol,dur,partials,type,attack){
+  const g=AC.createGain();g.gain.setValueAtTime(0,t);
+  g.gain.linearRampToValueAtTime(vol,t+(attack||0.008));
+  g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  g.connect(master);
+  partials.forEach(([m,a])=>{
+    const o=AC.createOscillator();o.type=type||'sine';o.frequency.value=freq*m;
+    const og=AC.createGain();og.gain.value=a;o.connect(og);og.connect(g);
+    o.start(t);o.stop(t+dur+0.05);
   });
 }
+const musicBox=(m,t,v)=>voice(mf(m),t,v||0.14,1.4,[[1,1],[3.01,0.28],[5.9,0.07]]);
+const bellNote=(m,t,v)=>voice(mf(m),t,v||0.07,1.6,[[1,1],[2.76,0.42],[5.4,0.14],[8.9,0.04]]);
+const xylo=(m,t,v)=>voice(mf(m),t,v||0.1,0.5,[[1,1],[3.9,0.22]]);
+const padNote=(m,t,dur)=>{voice(mf(m),t,0.028,dur,[[1,1],[2,0.25]],'triangle',0.35);
+  voice(mf(m)*1.003,t,0.02,dur,[[1,1]],'sine',0.4);};
+const bassNote=(m,t)=>voice(mf(m),t,0.13,0.9,[[1,1],[2,0.18]],'triangle');
+function trumpet(m,t,dur,v){
+  const o=AC.createOscillator();o.type='sawtooth';o.frequency.value=mf(m);
+  const f=AC.createBiquadFilter();f.type='lowpass';f.Q.value=1.2;
+  f.frequency.setValueAtTime(900,t);
+  f.frequency.linearRampToValueAtTime(2400,t+0.06);
+  f.frequency.exponentialRampToValueAtTime(1100,t+dur);
+  const g=AC.createGain();g.gain.setValueAtTime(0,t);
+  g.gain.linearRampToValueAtTime(v||0.09,t+0.045);
+  g.gain.setValueAtTime(v||0.09,t+Math.max(0.05,dur-0.09));
+  g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+  o.connect(f);f.connect(g);g.connect(master);o.start(t);o.stop(t+dur+0.05);
+}
+/* 8 bars of 3/4. Chords: C Am F G | C Am Dm G. Melody is original. */
+const WALTZ=[
+  {root:48,chord:[60,64,67],mel:[76,79,84]},
+  {root:45,chord:[57,60,64],mel:[81,79,76]},
+  {root:41,chord:[53,57,60],mel:[77,81,84]},
+  {root:43,chord:[55,59,62],mel:[83,79,74]},
+  {root:48,chord:[60,64,67],mel:[76,79,84]},
+  {root:45,chord:[57,60,64],mel:[81,84,81]},
+  {root:38,chord:[50,53,57],mel:[74,77,81]},
+  {root:43,chord:[55,59,62],mel:[79,76,72]},
+];
+const BEAT=0.52;                       // ~115bpm waltz
+let musicTimer=null,nextBeatAt=0,beatIdx=0;
+function scheduleBeat(idx,t){
+  const bar=WALTZ[(idx/3|0)%WALTZ.length],beat=idx%3,layers=connected;
+  musicBox(bar.mel[beat],t,0.13);
+  if(beat===0)bassNote(bar.root,t);
+  else bar.chord.forEach(m=>voice(mf(m),t,0.03,0.55,[[1,1],[2,0.2]],'triangle'));
+  if(layers>=1&&beat===0)bellNote(bar.mel[0]+12,t,0.045);          // sleigh bells
+  if(layers>=1)bellNote(bar.chord[beat]+24,t+BEAT/2,0.022);
+  if(layers>=2&&beat===0)bar.chord.forEach(m=>padNote(m,t,BEAT*3.1)); // string pad
+  if(layers>=3&&beat>0)xylo(bar.chord[beat]+12,t,0.055);              // xylophone arp
+  if(layers>=5)bellNote(bar.mel[beat]+12,t+BEAT*0.5,0.035);           // bell counter-line
+  if(layers>=7&&beat===2)musicBox(bar.mel[2]+12,t+BEAT*0.5,0.05);     // sparkle
+}
+function musicPump(){
+  if(!AC||!soundOn)return;
+  while(nextBeatAt<AC.currentTime+0.3){
+    if(nextBeatAt<AC.currentTime)nextBeatAt=AC.currentTime+0.05;
+    scheduleBeat(beatIdx++,nextBeatAt);nextBeatAt+=BEAT;
+  }
+}
+function musicStart(){
+  if(!audio()||musicTimer)return;
+  beatIdx=0;nextBeatAt=AC.currentTime+0.08;musicPump();
+  musicTimer=setInterval(musicPump,110);
+}
+function musicStop(){if(musicTimer){clearInterval(musicTimer);musicTimer=null;}}
+function bell(freq,delay,vol,dur){
+  if(!soundOn||!audio())return;
+  voice(freq,AC.currentTime+(delay||0),vol||0.14,dur||1.1,[[1,1],[2.76,0.42],[5.4,0.14],[8.9,0.04]]);
+}
 const SCALE=[523.25,587.33,659.25,783.99,880,1046.5,1174.7,1318.5,1568,1760,2093];
-function sfxConnect(step){bell(SCALE[Math.min(step,SCALE.length-1)],0,0.18,1.2);bell(SCALE[Math.min(step,SCALE.length-1)]*2,0.03,0.05,0.7);}
-function sfxCross(){bell(196,0,0.14,0.5);bell(207.65,0,0.12,0.5);}
-function sfxClick(){bell(1318.5,0,0.07,0.35);}
-function sfxJingle(){const E=659.25,G=783.99,C=523.25,D=587.33,F=698.46;
-  [E,E,E,0,E,E,E,0,E,G,C,D,E,0,F,F,F,F,F,E,E,E,E,D,D,E,D,0,G].forEach((f,i)=>{if(f)bell(f,i*0.16,0.14,1.0);});}
-function sfxFail(){[392,349.23,311.13].forEach((f,i)=>bell(f,i*0.18,0.13,0.9));}
+function sfxConnect(step){
+  const f=SCALE[Math.min(step,SCALE.length-1)];
+  bell(f,0,0.16,1.2);bell(f*2,0.04,0.05,0.8);
+  bell(f*1.5,0.09,0.045,0.9);                       // rising harmony accent
+  if([1,2,3,5,7].includes(connected))               // new layer unlocked
+    [0,4,7].forEach((n,i)=>bellNote(84+n,AC?AC.currentTime+0.12+i*0.07:0,0.05));
+}
+function sfxCross(){                                // soft xylophone slide-down
+  if(!soundOn||!audio())return;const t=AC.currentTime;
+  [79,76,72,69].forEach((m,i)=>xylo(m,t+i*0.07,0.07));
+}
+function sfxClick(){bell(1318.5,0,0.06,0.35);}
+function sfxFanfare(big){
+  if(!soundOn||!audio())return;const t=AC.currentTime+0.02;
+  const line=big?[72,76,79,84,79,84]:[72,76,79,84];
+  line.forEach((m,i)=>trumpet(m,t+i*0.17,i===line.length-1?0.85:0.3,0.085));
+  [60,64,67].forEach(m=>padNote(m,t+line.length*0.17,1.1));
+  for(let i=0;i<(big?26:12);i++)                    // bell rain
+    bellNote(84+[0,4,7,12,16,19][(Math.random()*6)|0],t+0.25+Math.random()*(big?1.7:0.9),0.035);
+}
+function sfxFail(){if(!soundOn||!audio())return;const t=AC.currentTime;
+  [67,65,62].forEach((m,i)=>xylo(m,t+i*0.2,0.08));}
 
 /* ---------- geometry: crossing ---------- */
 function orient(a,b,c){return(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);}
@@ -292,7 +380,11 @@ function attemptComplete(){
   drag.pts[drag.pts.length-1]=anchorN;
   drag.len=pathLen(drag.pts);
   if(wireUsed+drag.len>wireBudget){failWire('string');return false;}
-  if(trailCrosses(drag.pts,{x:anchorN.x,y:anchorN.y,r:snapRadius(next)})){failWire('cross');return false;}
+  // The final segment is the move that entered the snap zone: any crossing
+  // on it happened while attaching, so it must never tangle or cost a retry.
+  // Crossings on earlier segments (outside the zone) still fail as before.
+  const preSnap=drag.pts.slice(0,-1);
+  if(trailCrosses(preSnap,{x:anchorN.x,y:anchorN.y,r:snapRadius(next)})){failWire('cross');return false;}
   completeConnection();return true;
 }
 
@@ -694,6 +786,7 @@ function nudgeHint(){if(nowMs-hintNudge<1600)return;hintNudge=nowMs;
 let toastTimer=null;
 function toast(msg){const el=$('toast');el.textContent=msg;el.classList.add('show');
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),1700);}
+function hideToast(){clearTimeout(toastTimer);$('toast').classList.remove('show');}
 
 function completeConnection(){
   const ns=nodes(),next=ns[connected+1],a=anchorPx(next);
@@ -711,7 +804,7 @@ function failWire(kind){
   drag=null;activePointer=null;retries++;shake=9;flashRed=1;sfxCross();
   updateHUD();
   if(kind==='string'){
-    state='fail';sfxFail();
+    state='fail';musicStop();hideToast();sfxFail();
     $('failTitle').textContent='Out of String!';
     $('failText').textContent='The light string ran out. Shorter routes leave more string for the last houses.';
     $('retryWireBtn').textContent='RETRY THIS WIRE';
@@ -722,6 +815,7 @@ function failWire(kind){
 }
 function levelComplete(){
   if(state!=='play')return;
+  hideToast();
   const ratio=wireUsed/straightTotal;
   let stars=1;
   if(ratio<=LEVELS[levelIdx].factor*0.82&&retries<=2)stars=3;
@@ -730,7 +824,7 @@ function levelComplete(){
   levelStars[levelIdx]=Math.max(prev,stars);
   totalStars=levelStars.reduce((a,b)=>a+(b||0),0);
   saveBest();
-  updateHUD();sfxJingle();
+  updateHUD();sfxFanfare(false);
   const ns=nodes();
   ns.forEach((n,i)=>{if(i>0){const a=anchorPx(n);setTimeout(()=>burst(a.x,a.y,n.color.hex,18,110,80),i*110);}});
   if(levelIdx>=LEVELS.length-1){setTimeout(gameWin,900);return;}
@@ -744,7 +838,8 @@ function levelComplete(){
   setTimeout(()=>$('levelScreen').classList.remove('hidden'),650);
 }
 function gameWin(){
-  state='win';sfxJingle();setTimeout(sfxJingle,900);
+  hideToast();
+  state='win';musicStop();sfxFanfare(true);
   saveBest();updateBestUI();
   $('winStars').innerHTML='<span class="on">★ '+totalStars+'</span> <span class="of">/ 24</span>';
   $('winStat').innerHTML='Every house, every window, one great tree —<br>all glowing before midnight.<br>'+
@@ -763,24 +858,26 @@ function showGameUI(on){
 }
 $('startBtn').addEventListener('click',()=>{audio();sfxClick();
   $('startScreen').classList.add('hidden');showGameUI(true);
-  state='play';loadLevel(0);});
+  state='play';loadLevel(0);musicStart();});
 $('nextBtn').addEventListener('click',()=>{sfxClick();
-  $('levelScreen').classList.add('hidden');state='play';loadLevel(levelIdx+1,true);});
+  $('levelScreen').classList.add('hidden');state='play';loadLevel(levelIdx+1,true);musicStart();});
 $('replayBtn').addEventListener('click',()=>{sfxClick();
-  $('levelScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);});
+  $('levelScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);musicStart();});
 $('retryWireBtn').addEventListener('click',()=>{sfxClick();
-  $('failScreen').classList.add('hidden');state='play';updateHUD();setHint();});
+  $('failScreen').classList.add('hidden');state='play';updateHUD();setHint();musicStart();});
 $('failRewindBtn').addEventListener('click',()=>{sfxClick();
-  $('failScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);});
+  $('failScreen').classList.add('hidden');state='play';loadLevel(levelIdx,true);musicStart();});
 $('againBtn').addEventListener('click',()=>{sfxClick();
-  $('winScreen').classList.add('hidden');showGameUI(true);state='play';loadLevel(0);});
+  $('winScreen').classList.add('hidden');showGameUI(true);state='play';loadLevel(0);musicStart();});
 $('undoBtn').addEventListener('click',()=>{
   if(state!=='play'||connected===0)return;sfxClick();
   const w=wires.pop();wireUsed-=pathLen(w);connected--;retries++;
   delete litAnim[connected+1];updateHUD();setHint();});
 $('rewindBtn').addEventListener('click',()=>{if(state!=='play')return;sfxClick();loadLevel(levelIdx,true);toast('String rewound. Fresh start!');});
 $('soundBtn').addEventListener('click',()=>{soundOn=!soundOn;
-  $('soundBtn').textContent=soundOn?'♪ Sound On':'♪ Sound Off';if(soundOn)sfxClick();});
+  $('soundBtn').textContent=soundOn?'♪ Sound On':'♪ Sound Off';
+  if(master)master.gain.value=soundOn?0.9:0;
+  if(soundOn){audio();sfxClick();if(state==='play'||state==='levelDone')musicStart();}else musicStop();});
 
 resize();initSnow();loadLevel(0);updateBestUI();
 requestAnimationFrame(loop);
